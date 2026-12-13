@@ -1,51 +1,61 @@
 export default {
-    async fetch(request, env) {
-        const API_KEY = env.API_KEY;
-        const url = new URL(request.url);
-        const auth = request.headers.get("Authorization");
+  async fetch(request, env) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
 
-        // 🔐 Simple API key check
-        if (auth !== `Bearer ${API_KEY}`) {
-            return json({ error: "Unauthorized" }, 401);
+    if (request.method === "OPTIONS") {
+      return new Response(null, { headers: corsHeaders });
+    }
+
+    if (request.method !== "POST") {
+      return new Response(JSON.stringify({ error: "Method not allowed" }), {
+        status: 405,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    const authHeader = request.headers.get("Authorization");
+    if (!authHeader || authHeader !== `Bearer ${env.API_KEY}`) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    try {
+      const body = await request.json();
+      if (!body.prompt) {
+        return new Response(JSON.stringify({ error: "Prompt is required" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const response = await env.AI.run("@cf/black-forest-labs/flux-1-schnell", {
+        prompt: body.prompt,
+        steps: body.steps || 4,
+      });
+
+      const binaryString = atob(response.image);
+      const bytes = Uint8Array.from(binaryString, (m) => m.codePointAt(0));
+
+      return new Response(bytes, {
+        headers: {
+          ...corsHeaders,
+          "Content-Type": "image/jpeg",
+        },
+      });
+    } catch (err) {
+      return new Response(
+        JSON.stringify({ error: "Failed to generate image", details: err.message }),
+        {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
         }
-
-        // 🚫 Only allow POST requests to /
-        if (request.method !== "POST" || url.pathname !== "/") {
-            return json({ error: "Not allowed" }, 405);
-        }
-
-        try {
-            const { prompt } = await request.json();
-
-            if (!prompt) return json({ error: "Prompt is required" }, 400);
-
-            // Choose model from the following list:
-            // "@cf/blackforestlabs/ux-1-schnell"
-            // "@cf/bytedance/stable-diffusion-xl-lightning"
-            // "@cf/lykon/dreamshaper-8-lcm"
-            // "@cf/runwayml/stable-diffusion-v1-5-img2img"
-            // "@cf/runwayml/stable-diffusion-v1-5-inpainting"
-            // "@cf/stabilityai/stable-diffusion-xl-base-1.0"
-
-            // 🧠 Generate image from prompt
-            const result = await env.AI.run(
-                "@cf/stabilityai/stable-diffusion-xl-base-1.0",
-                { prompt }
-            );
-
-            return new Response(result, {
-                headers: { "Content-Type": "image/jpeg" },
-            });
-        } catch (err) {
-            return json({ error: "Failed to generate image", details: err.message }, 500);
-        }
-    },
+      );
+    }
+  },
 };
-
-// 📦 Function to return JSON responses
-function json(data, status = 200) {
-    return new Response(JSON.stringify(data), {
-        status,
-        headers: { "Content-Type": "application/json" },
-    });
-}
